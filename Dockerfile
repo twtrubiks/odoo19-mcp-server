@@ -16,6 +16,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # 複製應用程式
 COPY odoo_mcp_server.py .
+COPY skills ./skills
 
 # 建立非 root 用戶
 RUN useradd --create-home appuser \

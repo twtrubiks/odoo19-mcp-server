@@ -25,7 +25,7 @@ Environment Variables:
         (default: 25 MiB).
 """
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 import argparse
 import asyncio
@@ -55,6 +55,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AccessToken, TokenVerifier
 from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 from fastmcp.server.dependencies import get_access_token
+from fastmcp.skills.provider import SkillsDirectoryProvider
 from odoolib.tools import AuthenticationError
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException
@@ -103,6 +104,11 @@ UPLOAD_MAX_BYTES = int(os.getenv("UPLOAD_MAX_BYTES") or 25 * 1024 * 1024)
 
 # prepare_upload 簽發的短效 upload token 有效期（秒）。
 UPLOAD_TOKEN_TTL_SECONDS = 600
+
+# 隨 server 發布的 agent skills（Skills over MCP，FastMCP >= 4.2）。每個子目錄
+# 是一個 skill（含 SKILL.md）。skill 放的是「跨多個 tool 的業務流程」——步驟
+# 順序、哪一步不可逆、何時要先問使用者；單一 tool 的用法仍寫在該 tool 的 docstring。
+SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
 
 # =============================================================================
@@ -1393,6 +1399,11 @@ def add_attachment(
 if READONLY_MODE:
     mcp.disable(tags={"write"})
     print("⚠️  READONLY_MODE is enabled. Write tools are disabled.", file=sys.stderr)
+elif SKILLS_DIR.is_dir():
+    # 目前隨附的 skill 全是寫入流程，依賴的 tool 在 READONLY_MODE 下已被停用，
+    # 發布出去只會引導 agent 呼叫不存在的工具，所以唯讀模式不掛 provider。
+    # 目錄不存在（例如只複製了單一 .py 檔）時略過，不影響 server 啟動。
+    mcp.add_provider(SkillsDirectoryProvider(SKILLS_DIR))
 
 
 # =============================================================================

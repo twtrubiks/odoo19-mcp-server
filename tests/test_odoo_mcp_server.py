@@ -14,6 +14,7 @@ import httpx
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
+from fastmcp.skills import SkillsClientExtension
 
 import odoo_mcp_server
 from odoo_mcp_server import (
@@ -1076,3 +1077,48 @@ class TestUploadTokenMultiuser:
         token = _make_upload_token()
         assert token is not None
         assert _verify_upload_token(token) is True
+
+
+# =============================================================================
+# 9. Skills over MCP — 隨 server 發布 skills/ 目錄下的 agent skills
+#    （守住兩件事：skill 真的透過 client 拿得到；唯讀模式不發布寫入流程）
+# =============================================================================
+
+SALE_SKILL_URI = "skill://sale-quote-to-invoice/SKILL.md"
+
+
+def _list_skill_uris(server) -> set[str]:
+    async def _list():
+        async with Client(server, extensions=[SkillsClientExtension()]) as client:
+            return {str(entry.uri) for entry in await client.list_skills()}
+
+    return asyncio.run(_list())
+
+
+class TestSkills:
+    """測試 skills 透過 MCP Skills extension 發布."""
+
+    def test_bundled_skill_is_discoverable(self):
+        """skills/ 下的 skill 應出現在 skills/list."""
+        assert SALE_SKILL_URI in _list_skill_uris(odoo_mcp_server.mcp)
+
+    def test_skill_content_readable_and_names_real_tools(self):
+        """SKILL.md 讀得到，且內文提到的 tool 都真的存在於 server（防 tool 改名後 skill 失效）."""
+
+        async def _read():
+            async with Client(odoo_mcp_server.mcp, extensions=[SkillsClientExtension()]) as client:
+                contents = await client.read_resource(SALE_SKILL_URI)
+                tools = {tool.name for tool in await client.list_tools()}
+                return contents[0].text, tools
+
+        text, tools = asyncio.run(_read())
+        assert "sale.advance.payment.inv" in text
+        for name in ("search_records", "read_records", "create_record", "update_record", "execute_method"):
+            assert name in text
+            assert name in tools
+
+    def test_skills_not_published_in_readonly_mode(self, readonly_module):
+        """READONLY_MODE 下寫入工具被停用，寫入流程的 skill 也不該發布：
+        沒掛 provider，server 連 Skills extension 都不宣告."""
+        with pytest.raises(RuntimeError, match="does not advertise the Skills extension"):
+            _list_skill_uris(readonly_module.mcp)

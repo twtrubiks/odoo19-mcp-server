@@ -22,6 +22,8 @@ Odoo 19 MCP Server，使用 JSON-2 API 連線。
 
 **✨ 支援多 user**：設定 `MCP_MULTIUSER=true` 後，每個 client 以**自己的 Odoo API key** 認證，權限、操作歸屬、審計紀錄都對應真實 user，不再全部掛在同一個服務帳號上，詳見[多 user 模式](#多-user-模式mcp_multiuser)。
 
+**✨ 內建 agent skill**：server 透過 Skills over MCP 發布業務流程 skill（範例：報價單 → 訂單 → 發票），詳見 [MCP Skills](#mcp-skills)。
+
 本專案基於 [Odoo 19 JSON-2 API 完整使用指南](https://github.com/twtrubiks/odoo-demo-addons-tutorial/blob/19.0/odoo-json2-client/README.md) 開發。
 
 ![執行畫面](https://cdn.imgpile.com/f/re0866c_xl.png)
@@ -29,7 +31,7 @@ Odoo 19 MCP Server，使用 JSON-2 API 連線。
 ## 技術棧
 
 - **Python**: 3.13
-- **FastMCP**: >=4.1.0,<5.0.0
+- **FastMCP**: >=4.2.0,<5.0.0
 - **odoo-client-lib**: 2.0.1 (JSON-2 API)
 
 ## 架構
@@ -46,6 +48,7 @@ flowchart TB
         R[Resources<br/>odoo://models<br/>odoo://user<br/>odoo://company]
         T[Tools<br/>search_records<br/>create_record<br/>update_record]
         DI[Dependency Injection<br/>get_caller_client]
+        SK[Skills<br/>skills/*/SKILL.md]
     end
 
     subgraph RPC["OdooJsonRpcClient"]
@@ -89,6 +92,23 @@ odoo://models   → "有哪些模型可用"
 search_records(model="res.partner", domain=[...])  → 搜尋
 create_record(model="sale.order", values={...})    → 建立
 ```
+
+### Tools vs Skills
+
+| 特性 | Tools | Skills |
+|------|-------|--------|
+| **提供什麼** | 能力：能做什麼 | 知識：這個業務流程該怎麼做 |
+| **形式** | 固定輸入輸出的函式 | 一份 `SKILL.md`（可附參考檔） |
+| **載入時機** | 連線後一直都在 | 任務符合 skill 的描述時才載入 |
+| **類比** | 工具箱 | 標準作業程序（SOP） |
+
+判斷一段內容該放哪裡：
+
+- 有固定輸入輸出 → 做成 **tool**
+- 只跟單一 tool 有關、或每次都要遵守 → 寫在該 tool 的 **docstring**
+- 跨多個 tool 的步驟順序、哪一步不可逆、何時要停下來問使用者 → 做成 **skill**
+
+本專案的 skill 見 [MCP Skills](#mcp-skills)。
 
 ### 為什麼不用 Default Prompt？
 
@@ -327,6 +347,58 @@ server 未啟用 `MCP_AUTH_TOKEN`、也未開多 user 模式時，`headers` 整�
 | `execute_method` | 執行任意模型方法（萬用入口，`unlink` 與黑名單模型已封鎖，見[安全機制](#安全機制)） | No |
 | `add_attachment` | 上傳附件到 Odoo（`file_path` / `base64_data` 兩種模式，見[安全機制](#安全機制)） | No |
 | `prepare_upload` | 取得 `/upload` 端點用法與短效 `upload_token`（跨機器傳檔，見[安全機制](#安全機制)） | No |
+
+## MCP Skills
+
+除了 tools，server 也透過 [Skills over MCP](https://gofastmcp.com/servers/skills)（FastMCP 4.2+）發布 agent skills。
+
+| Skill | 說明 | 前提 |
+|-------|------|------|
+| `sale-quote-to-invoice` | 建立報價單 → 確認成訂單 → 開發票 → 過帳 | Odoo 已安裝 Sales app |
+
+`sale-quote-to-invoice` 裡寫的是只看 tool 說明踩不到、但實際一定會遇到的事：
+
+- 開發票不能直接呼叫 `sale.order` 的方法（`_create_invoices` 是私有方法，RPC 會被拒絕），要先建立精靈 `sale.advance.payment.inv` 再呼叫 `create_invoices`
+- `execute_method` 一律用 `kwargs={"ids": [...]}` 傳 record ID，不用位置參數
+- 確認訂單與發票過帳之前必須先問使用者；使用者只要報價單就停在報價單
+
+**使用方式**
+
+- 確認 server 發布了哪些 skill：`fastmcp list odoo_mcp_server.py --skills`
+- Client 要支援 MCP Skills extension 才用得到。Claude Code 需 v2.1.331 以上，skill 名稱為 `<server 名稱>:sale-quote-to-invoice`，可以直接請 Claude 做事讓它自行載入，或輸入 `/<server 名稱>:sale-quote-to-invoice`；首次載入會要求核准。以 `claude_desktop_config.json` 設定的 server、`claude -p`、Agent SDK 不支援，詳見 [Claude Code 文件](https://code.claude.com/docs/en/mcp#use-skills-from-mcp-servers)
+- `READONLY_MODE=true` 時不發布 skill（目前的 skill 都是寫入流程，依賴的工具已被停用）
+
+**在 Claude Code 中確認**
+
+以下範例的 server 名稱為 `odoo-online`，所以 skill 名稱是 `odoo-online:sale-quote-to-invoice`。
+
+1. 輸入 `/mcp` 並選擇 server，可以看到它發布的 skill：
+
+   ![在 /mcp 畫面看到 server 發布的 skill](https://cdn.imgpile.com/f/VNmMs0l_wm.webp)
+
+2. 直接用自然語言描述需求（例如「幫我在 odoo 開一張報價單，數量 2」），Claude 會依 skill 的 description 自行載入，出現 `Loaded skill` 即代表載入成功。之後它會照 skill 的流程走：先查客戶與產品、缺資訊時詢問、建完報價單就停，不會自行確認訂單或開發票：
+
+   ![Claude Code 自動載入 skill 並建立報價單](https://cdn.imgpile.com/f/HILnpEr_wm.webp)
+
+**新增自己的 skill**
+
+在 `skills/` 下新增一個資料夾，放一個 `SKILL.md`，重啟 server 即可：
+
+```
+skills/
+└── sale-quote-to-invoice/
+    └── SKILL.md      # frontmatter 的 name 必須與資料夾同名
+```
+
+```markdown
+---
+name: my-workflow
+description: 一句話說明這個 skill 做什麼、什麼情況下該用（agent 靠這句決定要不要載入）
+---
+步驟說明...
+```
+
+`name` 只能用小寫英數與連字號；格式不合規時 server 啟動會直接報錯並指出是哪個資料夾。
 
 ## Docker 建置
 
@@ -727,6 +799,7 @@ curl -fsS -F "file=@/local/invoice.png" \
 設定 `READONLY_MODE=true` 啟用唯讀模式，適用於生產環境查詢：
 
 - 寫入工具（`create_record`、`update_record`、`delete_record`、`execute_method`、`add_attachment`）在註冊時即被停用——LLM 看不到這些工具，直接呼叫也會被拒絕
+- Skill 也不會發布（目前的 skill 都是寫入流程），見 [MCP Skills](#mcp-skills)
 - 停用發生在模組層級，任何啟動方式（`python odoo_mcp_server.py`、`fastmcp run`、`fastmcp dev`）都同樣生效
 
 ### 刪除二次確認與 `execute_method` 的安全邊界
@@ -750,7 +823,7 @@ HTTP/SSE transport 模式下提供 `/health` 端點：
 
 ```bash
 curl http://localhost:8000/health
-# {"status": "healthy", "service": "odoo-mcp-server", "version": "1.2.0"}
+# {"status": "healthy", "service": "odoo-mcp-server", "version": "1.3.0"}
 ```
 
 適用於 Docker healthcheck、Kubernetes probe、load balancer 探活。stdio 模式下不影響。
